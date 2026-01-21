@@ -6,3 +6,4 @@ credentials/
 token.json
 client_secret.json
 .env
+logs/
