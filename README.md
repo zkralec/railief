@@ -6,7 +6,7 @@ This project is now **pilot-test ready** for small businesses.
 
 ---
 
-## What AISupportAgent Does test
+## What AISupportAgent Does
 
 * Monitors a support inbox (currently Gmail)
 * Builds full thread context for each conversation
