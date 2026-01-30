@@ -56,13 +56,13 @@ logger.addHandler(file_handler)
 # ---------------------------
 # App + OpenAI client
 # ---------------------------
-app = FastAPI(title="AISupportAgent")
+app = FastAPI(title="Railief")
 client = OpenAI(api_key=settings.openai_api_key)
 
 @app.get("/")
 def root():
     return {
-        "service": "AISupportAgent",
+        "service": "Railief",
         "endpoints": [
             "/health",
             "/stats",
