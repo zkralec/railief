@@ -1,12 +1,12 @@
 # Railief (Pilot-Ready)
 
-AISupportAgent is a **human-in-the-loop AI customer support assistant** that monitors inboxes, categorizes incoming support emails, drafts safe and policy-aware replies, and routes them for automatic processing or human review based on confidence and guardrails.
+Railief is a **human-in-the-loop AI customer support assistant** that monitors inboxes, categorizes incoming support emails, drafts safe and policy-aware replies, and routes them for automatic processing or human review based on confidence and guardrails.
 
 This project is now **pilot-test ready** for small businesses.
 
 ---
 
-## What AISupportAgent Does
+## What Railief Does
 
 * Monitors a support inbox (currently Gmail)
 * Builds full thread context for each conversation
@@ -36,7 +36,7 @@ The assistant **never auto-sends emails**. All responses remain drafts pending r
 
 ### Outlook / Microsoft 365 (Planned)
 
-AISupportAgent **can support Outlook** using:
+Railief **can support Outlook** using:
 
 * Microsoft Graph API
 * Azure App Registration
@@ -131,7 +131,7 @@ The app will automatically create labels if they do not exist:
 
 ## Safety & Guardrails
 
-AISupportAgent **will not draft replies** when detecting:
+Railief **will not draft replies** when detecting:
 
 * Legal threats or lawsuits
 * Chargebacks or bank disputes
@@ -199,4 +199,4 @@ This version is suitable for:
 
 ## Disclaimer
 
-AISupportAgent is an assistive tool. Human review is required before sending replies. The system is designed to reduce workload, not replace human judgment.
+Railief is an assistive tool. Human review is required before sending replies. The system is designed to reduce workload, not replace human judgment.
