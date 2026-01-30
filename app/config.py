@@ -16,7 +16,7 @@ DEFAULT_CATEGORY_THRESHOLDS: Dict[str, float] = {
     "REFUND": 0.85,
     "PAYMENT": 0.85,
     "ORDER_STATUS": 0.70,
-    "PRODUCT_QUESTION": 0.65,
+    "GENERAL_QUESTION": 0.65,
     "GENERAL": 0.60,
 }
 

@@ -76,13 +76,13 @@ CATEGORY_THRESHOLDS: Dict[str, float] = getattr(settings, "category_thresholds",
     "REFUND": 0.90,
     "PAYMENT": 0.85,
     "ORDER_STATUS": 0.80,
-    "PRODUCT_QUESTION": 0.70,
+    "GENERAL_QUESTION": 0.70,
     "GENERAL": 0.60,
 })
 GLOBAL_THRESHOLD: float = getattr(settings, "confidence_threshold", 0.80)
 
-ALLOWED_CATEGORIES = {"REFUND", "ORDER_STATUS", "PRODUCT_QUESTION", "PAYMENT", "GENERAL"}
-CATEGORY_PRIORITY = ["REFUND", "PAYMENT", "ORDER_STATUS", "PRODUCT_QUESTION", "GENERAL"]
+ALLOWED_CATEGORIES = {"REFUND", "ORDER_STATUS", "GENERAL_QUESTION", "PAYMENT", "GENERAL"}
+CATEGORY_PRIORITY = ["REFUND", "PAYMENT", "ORDER_STATUS", "GENERAL_QUESTION", "GENERAL"]
 
 SUPPORT_LABEL_NAME = getattr(settings, "support_label", "Support")
 
@@ -184,6 +184,8 @@ async def startup_gmail():
     app.state.needs_review_label_name = needs_review_label
     app.state.processed_label_id = ensure_label(service, settings.gmail_user, processed_label)
     app.state.needs_review_label_id = ensure_label(service, settings.gmail_user, needs_review_label)
+    app.state.follow_up_label_name = "FOLLOW_UP"
+    app.state.follow_up_label_id = ensure_label(service, settings.gmail_user, app.state.follow_up_label_name)
     app.state.skipped_label_id = ensure_label(service, settings.gmail_user, skipped_label)
     app.state.skipped_label_name = skipped_label
 
@@ -225,7 +227,7 @@ def _strict_map_category(raw: str) -> str:
         (r"refund|return|exchange|rma", "REFUND"),
         (r"payment|billing|invoice|charge|credit\s*card|declined", "PAYMENT"),
         (r"order\s*status|tracking|where'?s\s+my|ship(?:ping)?\s*status|delivery", "ORDER_STATUS"),
-        (r"(product|item)\s*(question|info|availability|compatibility)", "PRODUCT_QUESTION"),
+        (r"(product|item)\s*(question|info|availability|compatibility)", "GENERAL_QUESTION"),
     ]
     for pat, mapped in mapping:
         if re.search(pat, token, flags=re.IGNORECASE):
@@ -244,7 +246,7 @@ async def categorize_email_gpt(text: str) -> str:
                     "role": "system",
                     "content": (
                         "Classify the user's email into EXACTLY ONE of these categories:\n"
-                        "REFUND, ORDER_STATUS, PRODUCT_QUESTION, PAYMENT, GENERAL.\n"
+                        "REFUND, ORDER_STATUS, GENERAL_QUESTION, PAYMENT, GENERAL.\n"
                         "Rules:\n"
                         "1) Return ONLY the category token (no punctuation).\n"
                         "2) If multiple intents, pick the primary by this priority:\n"
@@ -267,7 +269,12 @@ async def categorize_email_gpt(text: str) -> str:
 # ---------------------------
 async def poller():
     service = app.state._gmail_service
-    footer = "This draft was prepared by an automated assistant and is pending review."
+    footer = (
+        "—\n\n"
+        "This draft was prepared by an AI-assisted support tool and is pending review.\n\n"
+        "If you need further assistance or would like to speak with a human support agent, "
+        "simply reply to this email and our team will follow up as soon as possible."
+    )   
     poll_seconds = getattr(settings, "poll_seconds", 20)
 
     while True:
@@ -283,15 +290,65 @@ async def poller():
                 message_id = msg["id"]
                 thread_id = msg["threadId"]
 
-                # Build thread context
                 thread_ctx = get_thread(service, settings.gmail_user, thread_id)
-                last_msg = thread_ctx.messages[-1]
 
                 if not getattr(thread_ctx, "messages", None):
                     logger.warning("Thread %s had no messages", thread_id)
                     continue
 
-                # Skip self-sent messages
+                last_msg = thread_ctx.messages[-1]
+
+                # First response only guard
+                handled_label_ids = {
+                    getattr(app.state, "processed_label_id", None),
+                    getattr(app.state, "needs_review_label_id", None),
+                    getattr(app.state, "skipped_label_id", None),
+                    getattr(app.state, "auto_skipped_label_id", None),
+                    getattr(app.state, "follow_up_label_id", None),
+                }
+                handled_label_ids.discard(None)
+
+                # 1) If Railief already processed any earlier message in this thread (via labels), skip.
+                already_ai_handled = any(
+                    set(getattr(m, "label_ids", []) or []).intersection(handled_label_ids)
+                    for m in thread_ctx.messages[:-1]
+                )
+
+                # 2) If the business already replied at some point earlier in the thread, skip.
+                already_human_replied = any(
+                    settings.gmail_user.lower() in (getattr(m, "from_email", "") or "").lower()
+                    for m in thread_ctx.messages[:-1]
+                )
+
+                if already_ai_handled or already_human_replied:
+                    reason = "already_ai_handled" if already_ai_handled else "already_human_replied"
+                    logger.info(
+                        "Skipping follow-up drafting (first-response-only)",
+                        extra={"thread_id": thread_id, "reason": reason, "message_id": last_msg.message_id},
+                    )
+
+                    # Label the new incoming message so Railief doesn't re-process it
+                    modify_labels(
+                        service,
+                        settings.gmail_user,
+                        last_msg.message_id,
+                        add_labels=[app.state.follow_up_label_id, app.state.needs_review_label_id],
+                    )
+
+                    # Event log
+                    try:
+                        app.state.append_event({
+                            "event": "skipped_follow_up",
+                            "thread_id": thread_id,
+                            "message_id": last_msg.message_id,
+                            "reason": reason,
+                        })
+                    except Exception:
+                        pass
+
+                    continue
+
+                # Skip self sent messages
                 if settings.gmail_user.lower() in (getattr(last_msg, "from_email", "") or "").lower():
                     logger.info("Skipping message from self", extra={"message_id": last_msg.message_id})
                     continue
@@ -301,10 +358,7 @@ async def poller():
                 subject = headers.get("subject", "")
                 full_body_text = get_clean_body(service, settings.gmail_user, message_id)
 
-                # =========================
-                # HARD-STOP GUARDRAILS
-                # Must run AFTER full body is extracted
-                # =========================
+                # Hard stop guardrails
                 subject_text = subject or ""
                 body_text = full_body_text or ""
 

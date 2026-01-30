@@ -95,6 +95,7 @@ def get_thread(service, user_id: str, thread_id: str, last_n: int = 5) -> Thread
             to_email = headers.get("to", "")
             subject = headers.get("subject")
             snippet = m.get("snippet")
+            label_ids = m.get("labelIds", []) or []
             parsed.append(
                 EmailMessage(
                     message_id=m.get("id"),
@@ -105,6 +106,7 @@ def get_thread(service, user_id: str, thread_id: str, last_n: int = 5) -> Thread
                     date=headers.get("date"),
                     snippet=snippet,
                     headers=headers,
+                    label_ids=label_ids,
                     is_internal=False,
                 )
             )

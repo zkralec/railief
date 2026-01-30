@@ -11,6 +11,7 @@ class EmailMessage(BaseModel):
     date: Optional[str]
     snippet: Optional[str]
     headers: Dict[str, str] = Field(default_factory=dict)
+    label_ids: List[str] = Field(default_factory=list)
     is_internal: bool = False
 
 

@@ -8,7 +8,7 @@ def categorize_email(text: str) -> str:
     elif re.search(r"where.*order|tracking|shipped|delivery|eta", text):
         return "ORDER_STATUS"
     elif re.search(r"size|spec|compatible|warranty|product", text):
-        return "PRODUCT_QUESTION"
+        return "GENERAL_QUESTION"
     elif re.search(r"invoice|payment|charged|billing", text):
         return "PAYMENT"
     else:
