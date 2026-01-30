@@ -102,7 +102,7 @@ def call_openai_with_retries(
         signoff = sig
 
     system_prompt = (
-        "You are AISupportAgent, a careful customer support drafting assistant.\n"
+        "You are Railief, a careful customer support drafting assistant.\n"
         "Draft a reply that a human support rep will review and send.\n\n"
         "Hard rules:\n"
         "1) Do NOT invent policies, timelines, prices, or account/order details.\n"
