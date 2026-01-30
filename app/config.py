@@ -87,6 +87,10 @@ class Settings(BaseSettings):
     needs_review_label: str = Field("NEEDS_REVIEW", env="NEEDS_REVIEW_LABEL")
     allow_autosend: bool = Field(False, env="ALLOW_AUTOSEND")
 
+    # When True, do not attempt interactive browser OAuth (Railway/headless servers).
+    # In headless mode, you must provide a valid token.json (with refresh_token) at google_token_path.
+    google_oauth_headless: bool = Field(False, env="GOOGLE_OAUTH_HEADLESS")
+
     class Config:
         env_file = ".env"
 

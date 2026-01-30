@@ -171,6 +171,12 @@ def detect_sensitive_reason(text: str):
 
     t = text.lower()
 
+    # Detect likely credit card numbers (conservative)
+    # Catches sequences like: 4111 1111 1111 1111
+    # NOTE: If you want this to be REVIEW_ONLY instead of HARD STOP, return "REVIEW_ONLY" here instead.
+    if re.search(r"\b(?:\d[ -]*?){13,16}\b", t):
+        return True, "possible_card_number"
+
     # Tier 2: HARD STOP (never draft)
     for pat in SENSITIVE_KEYWORDS:
         if re.search(pat, t):
@@ -180,12 +186,5 @@ def detect_sensitive_reason(text: str):
     for pat in REVIEW_ONLY_KEYWORDS:
         if re.search(pat, t):
             return "REVIEW_ONLY", f"review_keyword:{pat}"
-
-    return False, ""
-
-    # Detect likely credit card numbers (very conservative)
-    # This catches sequences like 4111 1111 1111 1111
-    if re.search(r"\b(?:\d[ -]*?){13,16}\b", t):
-        return True, "possible_card_number"
 
     return False, ""

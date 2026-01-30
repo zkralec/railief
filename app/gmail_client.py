@@ -25,17 +25,39 @@ logger = logging.getLogger(__name__)
 
 def _get_creds() -> Credentials:
     creds_path = settings.google_token_path
-    creds = None
+    creds: Credentials | None = None
+
     if os.path.exists(creds_path):
         creds = Credentials.from_authorized_user_file(creds_path, SCOPES)
+
     if not creds or not creds.valid:
+        # If we have a refresh token, refresh silently (headless-safe)
         if creds and creds.expired and creds.refresh_token:
             creds.refresh(Request())
         else:
-            flow = InstalledAppFlow.from_client_secrets_file(settings.google_credentials_path, SCOPES)
+            # No valid creds + no refresh token
+            if getattr(settings, "google_oauth_headless", False):
+                raise RuntimeError(
+                    "Headless OAuth is enabled (GOOGLE_OAUTH_HEADLESS=true), but no valid token "
+                    f"was found at {creds_path}.\n\n"
+                    "Fix:\n"
+                    "1) Run the OAuth flow locally (interactive) to generate token.json.\n"
+                    f"2) Deploy that token.json to Railway at {creds_path} (as a volume or secret file).\n"
+                    "3) Restart the service.\n"
+                )
+
+            # Local/dev interactive flow
+            flow = InstalledAppFlow.from_client_secrets_file(
+                settings.google_credentials_path,
+                SCOPES,
+            )
             creds = flow.run_local_server(port=0)
+
+        # Persist updated/created creds
+        os.makedirs(os.path.dirname(creds_path) or ".", exist_ok=True)
         with open(creds_path, "w") as f:
             f.write(creds.to_json())
+
     return creds
 
 
@@ -106,34 +128,51 @@ def search_unread_all(service, user_id: str, max_results: int = 25) -> List[Dict
         return []
 
 
-def get_thread(service, user_id: str, thread_id: str, last_n: int = 5) -> ThreadContext:
+def get_thread(service, user_id: str, thread_id: str, last_n: int | None = None) -> ThreadContext:
+    """
+    Fetch a thread and parse messages.
+
+    IMPORTANT:
+    - For correctness of "first-response-only" and "thread_is_support" detection,
+      we must include *all* messages (at least their labelIds + headers).
+    - `last_n` is optional and only controls how many messages are returned at the end
+      if you want to reduce in-memory size.
+    """
     try:
-        thread = service.users().threads().get(userId=user_id, id=thread_id, format="full").execute()
-        msgs = thread.get("messages", [])[-last_n:]
-        parsed = []
-        for m in msgs:
-            payload = m.get("payload", {})
+        thread = service.users().threads().get(
+            userId=user_id,
+            id=thread_id,
+            format="full",
+        ).execute()
+
+        raw_msgs = thread.get("messages", []) or []
+
+        parsed: list[EmailMessage] = []
+        for m in raw_msgs:
+            payload = m.get("payload", {}) or {}
             headers = {h["name"].lower(): h.get("value") for h in payload.get("headers", [])}
-            from_email = headers.get("from", "")
-            to_email = headers.get("to", "")
-            subject = headers.get("subject")
-            snippet = m.get("snippet")
-            label_ids = m.get("labelIds", []) or []
+
             parsed.append(
                 EmailMessage(
                     message_id=m.get("id"),
                     thread_id=m.get("threadId"),
-                    from_email=from_email,
-                    to_email=[to_email] if to_email else [],
-                    subject=subject,
+                    from_email=headers.get("from", "") or "",
+                    to_email=[headers.get("to", "")] if headers.get("to") else [],
+                    subject=headers.get("subject"),
                     date=headers.get("date"),
-                    snippet=snippet,
+                    snippet=m.get("snippet"),
                     headers=headers,
-                    label_ids=label_ids,
+                    label_ids=m.get("labelIds", []) or [],
                     is_internal=False,
                 )
             )
+
+        # Optional trimming (keep the most recent N)
+        if last_n is not None and last_n > 0 and len(parsed) > last_n:
+            parsed = parsed[-last_n:]
+
         return ThreadContext(thread_id=thread_id, messages=parsed)
+
     except HttpError:
         logger.exception("Failed to fetch thread %s", thread_id)
         raise
@@ -195,11 +234,29 @@ def create_draft_reply(service, user_id: str, thread: ThreadContext, reply_text:
     mime["to"] = last_msg.from_email
     mime["from"] = settings.gmail_user
     mime["subject"] = subject
-    in_reply_to = last_msg.headers.get("message-id") if getattr(last_msg, "headers", None) else None
-    mime["In-Reply-To"] = in_reply_to or last_msg.message_id
+
+    # Prefer RFC Message-ID for threading; fallback to Gmail id if missing
+    in_reply_to = (last_msg.headers or {}).get("message-id")
+    if in_reply_to:
+        mime["In-Reply-To"] = in_reply_to
+    else:
+        mime["In-Reply-To"] = last_msg.message_id
+
+    # References helps threading in more clients
+    refs = (last_msg.headers or {}).get("references", "") or ""
+    refs = refs.strip()
+    if in_reply_to:
+        # Ensure in_reply_to is present in References
+        if refs and in_reply_to not in refs:
+            mime["References"] = f"{refs} {in_reply_to}".strip()
+        elif refs:
+            mime["References"] = refs
+        else:
+            mime["References"] = in_reply_to
 
     raw = base64.urlsafe_b64encode(mime.as_bytes()).decode()
     body = {"message": {"raw": raw, "threadId": thread.thread_id}}
+
     try:
         draft = service.users().drafts().create(userId=user_id, body=body).execute()
         return draft

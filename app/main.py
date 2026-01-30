@@ -308,7 +308,7 @@ async def poller():
                 message_id = msg["id"]
                 thread_id = msg["threadId"]
 
-                thread_ctx = get_thread(service, settings.gmail_user, thread_id)
+                thread_ctx = get_thread(service, settings.gmail_user, thread_id, last_n=None)
 
                 if not getattr(thread_ctx, "messages", None):
                     logger.warning("Thread %s had no messages", thread_id)
