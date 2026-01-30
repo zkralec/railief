@@ -83,6 +83,29 @@ def search_unread_in_label(service, user_id: str, label_name: str) -> List[Dict[
         return []
 
 
+def search_unread_all(service, user_id: str, max_results: int = 25) -> List[Dict[str, str]]:
+    """
+    Fetch unread messages across the mailbox (not limited to Support label).
+    We filter out obvious noise (mailer-daemon, etc.). Railief will decide
+    if a message belongs to Support by checking the thread labels.
+    """
+    try:
+        res = service.users().messages().list(
+            userId=user_id,
+            labelIds=["UNREAD"],
+            maxResults=max_results,
+            q=(
+                f'-from:{settings.gmail_user} '
+                f'-from:mailer-daemon '
+                f'-subject:"out of office" '
+            ),
+        ).execute()
+        return res.get("messages", []) or []
+    except HttpError:
+        logger.exception("Error searching unread messages (all)")
+        return []
+
+
 def get_thread(service, user_id: str, thread_id: str, last_n: int = 5) -> ThreadContext:
     try:
         thread = service.users().threads().get(userId=user_id, id=thread_id, format="full").execute()

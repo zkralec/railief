@@ -20,6 +20,7 @@ from app.gmail_client import (
     get_gmail_service,
     ensure_label,
     search_unread_in_label,
+    search_unread_all,
     get_thread,
     get_clean_body,
     create_draft_reply,
@@ -171,23 +172,40 @@ async def startup_gmail():
     service = get_gmail_service()
     app.state._gmail_service = service
 
-    app.state.support_label_id = ensure_label(service, settings.gmail_user, SUPPORT_LABEL_NAME)
+    # ---------------------------
+    # Label structure (nested)
+    # ---------------------------
+    support_root = SUPPORT_LABEL_NAME  # "Support"
+    railief_root = f"{support_root}/Railief"
+    categories_root = f"{support_root}/Categories"
 
-    # Ensure auto-responder skip label
-    app.state.auto_skipped_label_id = ensure_label(service, settings.gmail_user, "AUTO_REPLY_SKIPPED")
+    # Ensure top-level labels exist
+    app.state.support_label_name = support_root
+    app.state.support_label_id = ensure_label(service, settings.gmail_user, support_root)
 
-    # Ensure workflow labels from settings (fallback defaults)
-    processed_label = getattr(settings, "processed_label", "AUTO_PROCESSED")
-    needs_review_label = getattr(settings, "needs_review_label", "NEEDS_REVIEW")
-    skipped_label = "AUTO_REPLY_SKIPPED"
-    app.state.processed_label_name = processed_label
-    app.state.needs_review_label_name = needs_review_label
-    app.state.processed_label_id = ensure_label(service, settings.gmail_user, processed_label)
-    app.state.needs_review_label_id = ensure_label(service, settings.gmail_user, needs_review_label)
-    app.state.follow_up_label_name = "FOLLOW_UP"
+    app.state.railief_label_name = railief_root
+    app.state.railief_label_id = ensure_label(service, settings.gmail_user, railief_root)
+
+    app.state.categories_label_name = categories_root
+    app.state.categories_label_id = ensure_label(service, settings.gmail_user, categories_root)
+
+    # Workflow labels under Support/Railief/*
+    app.state.processed_label_name = f"{railief_root}/AUTO_PROCESSED"
+    app.state.needs_review_label_name = f"{railief_root}/NEEDS_REVIEW"
+    app.state.skipped_label_name = f"{railief_root}/AUTO_REPLY_SKIPPED"
+    app.state.follow_up_label_name = f"{railief_root}/FOLLOW_UP"
+
+    app.state.processed_label_id = ensure_label(service, settings.gmail_user, app.state.processed_label_name)
+    app.state.needs_review_label_id = ensure_label(service, settings.gmail_user, app.state.needs_review_label_name)
+    app.state.skipped_label_id = ensure_label(service, settings.gmail_user, app.state.skipped_label_name)
     app.state.follow_up_label_id = ensure_label(service, settings.gmail_user, app.state.follow_up_label_name)
-    app.state.skipped_label_id = ensure_label(service, settings.gmail_user, skipped_label)
-    app.state.skipped_label_name = skipped_label
+
+    # Category labels under Support/Categories/*
+    category_names = ["GENERAL", "GENERAL_QUESTION", "ORDER_STATUS", "PAYMENT", "REFUND"]
+    app.state.category_label_ids = {}
+    for cat in category_names:
+        label_name = f"{categories_root}/{cat}"
+        app.state.category_label_ids[cat] = ensure_label(service, settings.gmail_user, label_name)
 
     app.state.poll_task = asyncio.create_task(poller())
 
@@ -271,7 +289,7 @@ async def poller():
     service = app.state._gmail_service
     footer = (
         "—\n\n"
-        "This draft was prepared by an AI-assisted support tool and is pending review.\n\n"
+        "This draft was prepared by an AI-assisted support tool. "
         "If you need further assistance or would like to speak with a human support agent, "
         "simply reply to this email and our team will follow up as soon as possible."
     )   
@@ -279,7 +297,7 @@ async def poller():
 
     while True:
         try:
-            unread_msgs = search_unread_in_label(service, settings.gmail_user, SUPPORT_LABEL_NAME)
+            unread_msgs = search_unread_all(service, settings.gmail_user, max_results=25)
             logger.info("Found unread messages", extra={"count": len(unread_msgs)})
 
             if not unread_msgs:
@@ -298,23 +316,51 @@ async def poller():
 
                 last_msg = thread_ctx.messages[-1]
 
-                # First response only guard
-                handled_label_ids = {
-                    getattr(app.state, "processed_label_id", None),
-                    getattr(app.state, "needs_review_label_id", None),
-                    getattr(app.state, "skipped_label_id", None),
-                    getattr(app.state, "auto_skipped_label_id", None),
-                    getattr(app.state, "follow_up_label_id", None),
-                }
-                handled_label_ids.discard(None)
+                # ---------------------------
+                # SUPPORT SCOPE CHECK
+                # If this thread has ever been labeled Support/Railief/Categories,
+                # treat any new unread message in it as Support (even if Gmail didn't label it).
+                # ---------------------------
+                support_id = app.state.support_label_id
+                railief_id = app.state.railief_label_id
+                categories_id = app.state.categories_label_id
 
-                # 1) If Railief already processed any earlier message in this thread (via labels), skip.
+                thread_is_support = any(
+                    (support_id in (getattr(m, "label_ids", []) or [])) or
+                    (railief_id in (getattr(m, "label_ids", []) or [])) or
+                    (categories_id in (getattr(m, "label_ids", []) or []))
+                    for m in thread_ctx.messages
+                )
+
+                if not thread_is_support:
+                    # Not a support thread (ignore)
+                    continue
+
+                # Ensure the newest message is under Support so future searches/visibility are consistent
+                if support_id not in (getattr(last_msg, "label_ids", []) or []):
+                    modify_labels(
+                        service,
+                        settings.gmail_user,
+                        last_msg.message_id,
+                        add_labels=[support_id],
+                    )
+
+                # ---------------------------
+                # FIRST-RESPONSE-ONLY: follow-up routing
+                # If Railief already handled this thread, do NOT draft again.
+                # ---------------------------
+                handled_label_ids = {
+                    app.state.processed_label_id,
+                    app.state.needs_review_label_id,
+                    app.state.skipped_label_id,
+                    app.state.follow_up_label_id,
+                }
+
                 already_ai_handled = any(
                     set(getattr(m, "label_ids", []) or []).intersection(handled_label_ids)
                     for m in thread_ctx.messages[:-1]
                 )
 
-                # 2) If the business already replied at some point earlier in the thread, skip.
                 already_human_replied = any(
                     settings.gmail_user.lower() in (getattr(m, "from_email", "") or "").lower()
                     for m in thread_ctx.messages[:-1]
@@ -327,25 +373,18 @@ async def poller():
                         extra={"thread_id": thread_id, "reason": reason, "message_id": last_msg.message_id},
                     )
 
-                    # Label the new incoming message so Railief doesn't re-process it
                     modify_labels(
                         service,
                         settings.gmail_user,
                         last_msg.message_id,
-                        add_labels=[app.state.follow_up_label_id, app.state.needs_review_label_id],
+                        add_labels=[
+                            app.state.support_label_id,
+                            app.state.railief_label_id,
+                            app.state.follow_up_label_id,
+                            app.state.needs_review_label_id,
+                        ],
+                        remove_labels=["UNREAD"],
                     )
-
-                    # Event log
-                    try:
-                        app.state.append_event({
-                            "event": "skipped_follow_up",
-                            "thread_id": thread_id,
-                            "message_id": last_msg.message_id,
-                            "reason": reason,
-                        })
-                    except Exception:
-                        pass
-
                     continue
 
                 # Skip self sent messages
@@ -376,13 +415,13 @@ async def poller():
                         service,
                         settings.gmail_user,
                         last_msg.message_id,
-                        add_labels=[app.state.needs_review_label_id, app.state.skipped_label_id],
-                    )
-                    modify_labels(
-                        service,
-                        settings.gmail_user,
-                        last_msg.message_id,
-                        add_labels=[app.state.support_label_id],
+                        add_labels=[
+                            app.state.support_label_id,
+                            app.state.railief_label_id,
+                            app.state.needs_review_label_id,
+                            app.state.skipped_label_id,
+                        ],
+                        remove_labels=["UNREAD"],
                     )
                     continue
 
@@ -409,7 +448,13 @@ async def poller():
                         service,
                         settings.gmail_user,
                         last_msg.message_id,
-                        add_labels=[app.state.auto_skipped_label_id, app.state.processed_label_id],
+                        add_labels=[
+                            app.state.support_label_id,
+                            app.state.railief_label_id,
+                            app.state.skipped_label_id,
+                            app.state.processed_label_id,
+                        ],
+                        remove_labels=["UNREAD"],
                     )
                     # --- Metrics: count skipped auto-responders ---
                     if hasattr(app.state, "metrics") and app.state.metrics:
@@ -434,13 +479,19 @@ async def poller():
                     app.state.metrics.category_counts[category] += 1
 
                 try:
-                    category_label_id = ensure_label(service, settings.gmail_user, category)
-                    modify_labels(
-                        service,
-                        settings.gmail_user,
-                        message_id,
-                        add_labels=[category_label_id],
-                    )
+                    category_label_id = getattr(app.state, "category_label_ids", {}).get(category)
+                    if category_label_id:
+                        modify_labels(
+                            service,
+                            settings.gmail_user,
+                            last_msg.message_id,
+                            add_labels=[
+                                app.state.support_label_id,
+                                app.state.categories_label_id,
+                                category_label_id,
+                            ],
+                            remove_labels=["UNREAD"],
+                        )
                 except Exception:
                     logger.exception("Failed to apply category label")
 
@@ -517,7 +568,12 @@ async def poller():
                             service,
                             settings.gmail_user,
                             last_msg.message_id,
-                            add_labels=[app.state.processed_label_id],
+                            add_labels=[
+                                app.state.support_label_id,
+                                app.state.railief_label_id,
+                                app.state.processed_label_id,
+                            ],
+                            remove_labels=["UNREAD"],
                         )
                         logger.info("Draft created", extra={"draft_id": draft.get("id"), "route": "AUTO_PROCESSED"})
                         # --- Metrics: processed / confidence / route ---
@@ -542,7 +598,12 @@ async def poller():
                             service,
                             settings.gmail_user,
                             last_msg.message_id,
-                            add_labels=[app.state.needs_review_label_id],
+                            add_labels=[
+                                app.state.support_label_id,
+                                app.state.railief_label_id,
+                                app.state.needs_review_label_id,
+                            ],
+                            remove_labels=["UNREAD"],
                         )
                         logger.info("Draft created", extra={"draft_id": draft.get("id"), "route": "NEEDS_REVIEW"})
                         # --- Metrics: processed / confidence / route ---
