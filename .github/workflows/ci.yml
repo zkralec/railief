@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Validate imports
+        env:
+          OPENAI_API_KEY: test
+          GMAIL_USER: support@example.com
+          SERVICE_API_KEY: test
+        run: |
+          python -m compileall app tests
+
+      - name: Run tests
+        run: |
+          python -m unittest discover -s tests

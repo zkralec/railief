@@ -5,7 +5,10 @@ import base64
 import logging
 import re
 from email.mime.text import MIMEText
-from bs4 import BeautifulSoup
+try:
+    from bs4 import BeautifulSoup
+except Exception:  # pragma: no cover
+    BeautifulSoup = None  # type: ignore[assignment]
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
@@ -85,46 +88,34 @@ def ensure_label(service, user_id: str, label_name: str) -> str:
         raise
 
 
-def search_unread_in_label(service, user_id: str, label_name: str) -> List[Dict[str, str]]:
-    support_label_id = ensure_label(service, user_id, label_name)
-    try:
-        res = service.users().messages().list(
-            userId=user_id,
-            labelIds=["UNREAD", support_label_id],
-            q=(
-                f'-from:{settings.gmail_user} '
-                f'-subject:"out of office" '
-                f'-from:mailer-daemon '
-                f'-label:{settings.processed_label} '
-                f'-label:{settings.needs_review_label}'
-            ),
-        ).execute()
-        return res.get("messages", []) or []
-    except HttpError:
-        logger.exception("Error searching unread messages")
-        return []
-
-
-def search_unread_all(service, user_id: str, max_results: int = 25) -> List[Dict[str, str]]:
+def search_unread_threads(
+    service,
+    user_id: str,
+    max_results: int = 25,
+    support_label_name: Optional[str] = None,
+) -> List[Dict[str, str]]:
     """
-    Fetch unread messages across the mailbox (not limited to Support label).
-    We filter out obvious noise (mailer-daemon, etc.). Railief will decide
-    if a message belongs to Support by checking the thread labels.
+    Fetch unread threads across the mailbox.
+    Each result has a thread id and can be resolved to full thread context.
     """
     try:
-        res = service.users().messages().list(
+        query_prefix = ""
+        if support_label_name:
+            query_prefix = f'label:"{support_label_name}" '
+
+        res = service.users().threads().list(
             userId=user_id,
-            labelIds=["UNREAD"],
             maxResults=max_results,
             q=(
+                f"{query_prefix}is:unread "
                 f'-from:{settings.gmail_user} '
                 f'-from:mailer-daemon '
                 f'-subject:"out of office" '
             ),
         ).execute()
-        return res.get("messages", []) or []
+        return res.get("threads", []) or []
     except HttpError:
-        logger.exception("Error searching unread messages (all)")
+        logger.exception("Error searching unread threads")
         return []
 
 
@@ -196,8 +187,12 @@ def extract_email_body_from_parts(parts: List[Dict[str, Any]]) -> str:
             body_text += base64.urlsafe_b64decode(data).decode("utf-8", errors="ignore")
         elif mime_type == "text/html" and data:
             html = base64.urlsafe_b64decode(data).decode("utf-8", errors="ignore")
-            soup = BeautifulSoup(html, "html.parser")
-            body_text += soup.get_text(separator="\n")
+            if BeautifulSoup:
+                soup = BeautifulSoup(html, "html.parser")
+                body_text += soup.get_text(separator="\n")
+            else:
+                # Fallback when BeautifulSoup is unavailable in local env.
+                body_text += re.sub(r"<[^>]+>", " ", html)
         if "parts" in part:
             body_text += extract_email_body_from_parts(part["parts"])
     return body_text

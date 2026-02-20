@@ -1,6 +1,6 @@
 import logging
 import re
-from typing import Dict, Optional, Tuple, List
+from typing import Dict, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -181,6 +181,10 @@ def detect_sensitive_reason(text: str):
     for pat in SENSITIVE_KEYWORDS:
         if re.search(pat, t):
             return True, f"sensitive_keyword:{pat}"
+
+    for pat in ABUSE_KEYWORDS:
+        if re.search(pat, t):
+            return True, f"abuse_keyword:{pat}"
 
     # Tier 1: REVIEW ONLY (draft allowed, but not auto-processed)
     for pat in REVIEW_ONLY_KEYWORDS:

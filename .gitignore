@@ -2,10 +2,14 @@ venv/
 .venv/
 __pycache__/
 *.pyc
+.DS_Store
 credentials/
 token.json
 client_secret.json
 .env
+.env.*
 logs/
 data/
 *.log
+*.pem
+*.key

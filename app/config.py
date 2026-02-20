@@ -3,12 +3,12 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Literal
 
 import yaml
 from dotenv import load_dotenv
 from pydantic import Field
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 load_dotenv()
 
@@ -19,6 +19,8 @@ DEFAULT_CATEGORY_THRESHOLDS: Dict[str, float] = {
     "GENERAL_QUESTION": 0.65,
     "GENERAL": 0.60,
 }
+
+SUPPORTED_CATEGORIES = set(DEFAULT_CATEGORY_THRESHOLDS.keys())
 
 @dataclass(frozen=True)
 class ClientBundle:
@@ -35,10 +37,6 @@ class ClientBundle:
     @property
     def support_signature(self) -> str:
         return str(self.config.get("support_signature") or "")
-
-    @property
-    def auto_send_enabled(self) -> bool:
-        return bool(self.config.get("auto_send_enabled", False))
 
     @property
     def timezone(self) -> str:
@@ -62,6 +60,8 @@ def _read_json(path: str) -> Dict[str, Any]:
 
 
 class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
     # OpenAI
     openai_api_key: str = Field(..., env="OPENAI_API_KEY")
     openai_model: str = Field("gpt-4.1-nano", env="OPENAI_MODEL")
@@ -70,6 +70,12 @@ class Settings(BaseSettings):
     # Gmail / polling
     gmail_user: str = Field(..., env="GMAIL_USER")
     poll_seconds: int = Field(120, env="POLL_SECONDS")
+    poll_max_results: int = Field(25, env="POLL_MAX_RESULTS")
+    support_label: str = Field("Support", env="SUPPORT_LABEL")
+    support_intake_mode: Literal["all_unread", "support_labeled"] = Field("all_unread", env="SUPPORT_INTAKE_MODE")
+    enable_poller: bool = Field(True, env="ENABLE_POLLER")
+    processing_db_path: str = Field("./data/processing.db", env="PROCESSING_DB_PATH")
+    processing_lease_seconds: int = Field(300, env="PROCESSING_LEASE_SECONDS")
 
     # Global fallback threshold (used only if client thresholds missing)
     confidence_threshold: float = Field(0.80, env="CONFIDENCE_THRESHOLD")
@@ -82,17 +88,13 @@ class Settings(BaseSettings):
     client_id: str = Field("demo_store", env="CLIENT_ID")
     clients_dir: str = Field("./clients", env="CLIENTS_DIR")
 
-    # Workflow labels
-    processed_label: str = Field("AUTO_PROCESSED", env="PROCESSED_LABEL")
-    needs_review_label: str = Field("NEEDS_REVIEW", env="NEEDS_REVIEW_LABEL")
-    allow_autosend: bool = Field(False, env="ALLOW_AUTOSEND")
-
     # When True, do not attempt interactive browser OAuth (Railway/headless servers).
     # In headless mode, you must provide a valid token.json (with refresh_token) at google_token_path.
     google_oauth_headless: bool = Field(False, env="GOOGLE_OAUTH_HEADLESS")
 
-    class Config:
-        env_file = ".env"
+    # API authentication for operational endpoints.
+    service_api_key: Optional[str] = Field(None, env="SERVICE_API_KEY")
+    require_api_auth: bool = Field(True, env="REQUIRE_API_AUTH")
 
 settings = Settings()
 
@@ -134,6 +136,14 @@ def load_client_bundle(client_id: Optional[str] = None, clients_dir: Optional[st
         if not 0.0 <= value <= 1.0:
             raise ValueError(f"Invalid threshold {key}={value} (must be between 0 and 1)")
         thresholds[key] = value
+
+    unknown_keys = sorted(set(thresholds.keys()) - SUPPORTED_CATEGORIES)
+    if unknown_keys:
+        raise ValueError(
+            "Unsupported threshold key(s): "
+            f"{', '.join(unknown_keys)}. "
+            f"Allowed: {', '.join(sorted(SUPPORTED_CATEGORIES))}"
+        )
 
     merged = {**DEFAULT_CATEGORY_THRESHOLDS, **thresholds}
     bundle = ClientBundle(client_id=cid, root_dir=root, config=cfg, thresholds=merged, knowledge=knowledge)

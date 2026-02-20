@@ -1,202 +1,105 @@
-# Railief (Pilot-Ready)
+# Railief
 
-Railief is a **human-in-the-loop AI customer support assistant** that monitors inboxes, categorizes incoming support emails, drafts safe and policy-aware replies, and routes them for automatic processing or human review based on confidence and guardrails.
+Railief is a human-in-the-loop AI inbox assistant for support email.
+It watches Gmail threads, applies guardrails, drafts replies, and routes each message to `AUTO_PROCESSED` or `NEEDS_REVIEW`.
 
-This project is now **pilot-test ready** for small businesses.
+## Production Hardening Included
 
----
-
-## What Railief Does
-
-* Monitors a support inbox (currently Gmail)
-* Builds full thread context for each conversation
-* Detects auto-responders and skips them safely
-* Classifies emails into strict categories (Refund, Order Status, Payment, etc.)
-* Applies **hard-stop guardrails** for sensitive/legal/security issues
-* Uses OpenAI to draft a **structured JSON response**
-* Converts approved drafts into Gmail reply drafts
-* Routes emails into:
-
-  * **AUTO_PROCESSED** (high confidence)
-  * **NEEDS_REVIEW** (low confidence, sensitive, or escalation)
-* Applies Gmail labels for visibility and workflow
-* Logs metrics and routing decisions
-
-The assistant **never auto-sends emails**. All responses remain drafts pending review.
-
----
-
-## Supported Email Providers
-
-### Gmail (Current)
-
-* Native integration via Gmail API
-* OAuth-based authentication
-* Label-based workflow
-
-### Outlook / Microsoft 365 (Planned)
-
-Railief **can support Outlook** using:
-
-* Microsoft Graph API
-* Azure App Registration
-* Mail.Read / Mail.ReadWrite permissions
-
-The architecture is provider-agnostic. Gmail is simply the first adapter.
-
----
-
-## Architecture Overview
-
-```
-Inbox → Thread Builder → Guardrails
-                    ↓
-              Category Classifier
-                    ↓
-              LLM Draft Generator
-                    ↓
-         Confidence + Policy Routing
-                    ↓
-     AUTO_PROCESSED or NEEDS_REVIEW
-```
-
----
+- Durable per-message processing claims (`SQLite` lease store)
+- `PROCESSING` / `PROCESSING_ERROR` workflow labels
+- API key auth for operational endpoints
+- Async/non-blocking OpenAI calls
+- Reduced PII in logs and event stream
+- Config validation for category thresholds
 
 ## Requirements
 
-* Python 3.10+
-* Google Cloud Project (Gmail API enabled)
-* OpenAI API key
-* OAuth credentials for Gmail
+- Python 3.10+
+- Gmail API OAuth credentials
+- OpenAI API key
 
----
-
-## Quick Setup
-
-### 1. Create and activate virtual environment
+## Setup
 
 ```bash
-python -m venv .venv
+python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-### 2. Environment configuration
+Create a `.env` file and fill in these values, especially:
 
-Copy `.env.example` to `.env` and configure:
+- `OPENAI_API_KEY`
+- `GMAIL_USER`
+- `SERVICE_API_KEY`
 
-```
-OPENAI_API_KEY=...
-GMAIL_USER=support@yourcompany.com
-POLL_SECONDS=20
-CONFIDENCE_THRESHOLD=0.80
-GOOGLE_CREDENTIALS_PATH=./credentials/client_secret.json
-GOOGLE_TOKEN_PATH=./credentials/token.json
-```
-
-### 3. Gmail OAuth setup
-
-1. Enable Gmail API in Google Cloud Console
-2. Create OAuth Client (Desktop or Web)
-3. Download credentials as:
-
-   ```
-   credentials/client_secret.json
-   ```
-4. First run will prompt browser auth and create:
-
-   ```
-   credentials/token.json
-   ```
-
-### 4. Run the app
+## Run
 
 ```bash
-uvicorn app.main:app --reload
+uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
----
+## Operational Endpoints
 
-## Gmail Labels Used
+These endpoints require header `X-API-Key: <SERVICE_API_KEY>` when `REQUIRE_API_AUTH=true`.
 
-The app will automatically create labels if they do not exist:
+- `GET /stats`
+- `GET /metrics`
+- `GET /queue/needs_review`
+- `GET /queue/auto_processed`
 
-* **Support** – inbox being monitored
-* **AUTO_PROCESSED** – high-confidence drafts
-* **NEEDS_REVIEW** – requires human review
-* **AUTO_REPLY_SKIPPED** – auto-responders or hard-stops
-* **Category labels** (REFUND, ORDER_STATUS, etc.)
+`GET /health` is public.
 
----
+## Poller Deployment Model
 
-## Safety & Guardrails
+For horizontal scale, run poller separately from API-only replicas:
 
-Railief **will not draft replies** when detecting:
+- Poller instance: `ENABLE_POLLER=true`
+- API-only instances: `ENABLE_POLLER=false`
+- Keep `PROCESSING_DB_PATH` on persistent/shared storage for durable claim tracking.
 
-* Legal threats or lawsuits
-* Chargebacks or bank disputes
-* Explicit fraud or phishing attempts
-* Account takeover / hacking reports
-* Requests for sensitive personal data
-* Regulatory or compliance requests (GDPR, DSAR)
+All instances can still serve API endpoints.
 
-These emails are automatically routed to **NEEDS_REVIEW**.
+## Gmail Labels
 
----
+Railief creates nested labels under your support root label (default `Support`):
 
-## Metrics & Observability
+- `Support/Railief/PROCESSING`
+- `Support/Railief/PROCESSING_ERROR`
+- `Support/Railief/AUTO_PROCESSED`
+- `Support/Railief/NEEDS_REVIEW`
+- `Support/Railief/AUTO_REPLY_SKIPPED`
+- `Support/Railief/FOLLOW_UP`
+- `Support/Categories/<CATEGORY>`
 
-Endpoints:
+## Intake Modes
 
-* `/health` – service health
-* `/stats` – rolling metrics
-* `/metrics` – event-based routing metrics
-* `/queue/needs_review`
-* `/queue/auto_processed`
+- `SUPPORT_INTAKE_MODE=all_unread`: process unread threads in mailbox
+- `SUPPORT_INTAKE_MODE=support_labeled`: only process threads already under support labels
 
-Events are logged to:
+## Client Config
 
+Client bundles live under `clients/<CLIENT_ID>/`:
+
+- `config.yaml`
+- `thresholds.yaml`
+- `knowledge.json`
+
+`thresholds.yaml` keys must be one of:
+
+- `REFUND`
+- `PAYMENT`
+- `ORDER_STATUS`
+- `GENERAL_QUESTION`
+- `GENERAL`
+
+## Safety
+
+- Railief drafts only; it never auto-sends.
+- Sensitive/legal/security content is forced to review or hard-stopped.
+- Processing failures are routed to `PROCESSING_ERROR` + `NEEDS_REVIEW`.
+
+## Tests
+
+```bash
+python -m unittest discover -s tests
 ```
-./data/events.jsonl
-```
-
----
-
-## Pilot Testing Status
-
-* ✓ Core routing logic complete
-* ✓ Guardrails implemented
-* ✓ Gmail integration stable 
-* ✓ Draft-only (safe by default) 
-* ✓ Metrics + logging enabled
-
-This version is suitable for:
-
-* Small ecommerce businesses
-* SaaS support inboxes
-* Low-volume customer support teams
-
----
-
-## Next Planned Phases
-
-**Phase 2**
-
-* Outlook / Microsoft 365 adapter
-* Multi-tenant support
-* Admin dashboard
-* Reply tone customization
-* Auto-send for very high confidence
-
-**Phase 3**
-
-* Shopify / Stripe integrations
-* SLA-aware routing
-* Fine-tuned models
-* Enterprise compliance mode
-
----
-
-## Disclaimer
-
-Railief is an assistive tool. Human review is required before sending replies. The system is designed to reduce workload, not replace human judgment.
